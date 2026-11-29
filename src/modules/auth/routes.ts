@@ -130,13 +130,15 @@ export function registerAuthRoutes(
   );
 
   // POST /auth/refresh
+  // Web and mobile clients keep short-lived access tokens strictly in memory
+  // and refresh across page reloads/tabs, so allow 120/min per IP cleanly.
   app.post(
     '/auth/refresh',
     {
       config: {
         rateLimit: {
-          max: 30,
-          timeWindow: 60 * 1000, // 30 per minute per IP
+          max: 120,
+          timeWindow: 60 * 1000, // 120 per minute per IP
         },
       },
     },
@@ -156,12 +158,14 @@ export function registerAuthRoutes(
   );
 
   // POST /auth/refresh/cookie
+  // Next.js App Router refreshes access tokens via HttpOnly cookie on each
+  // hard page navigation or tab open; 120/min per IP prevents false 429 logouts.
   app.post(
     '/auth/refresh/cookie',
     {
       config: {
         rateLimit: {
-          max: 30,
+          max: 120,
           timeWindow: 60 * 1000,
         },
       },
