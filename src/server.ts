@@ -15,6 +15,7 @@ async function startServer(): Promise<void> {
   // Connect to MongoDB
   const db = new Database(config.MONGO_URL);
   await db.connect();
+  await db.backfillEmailHashes(config.SERVER_HASH_SALT);
 
   // Connect to Redis
   const redisManager = new RedisClientManager(config.REDIS_URL);

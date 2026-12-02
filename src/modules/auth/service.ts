@@ -7,6 +7,7 @@ import { EventPublisher } from '../events/publisher.js';
 import { capture } from '../../lib/analytics.js';
 import {
   generateOpaqueToken,
+  hashContactIdentifier,
   hashSha256,
   hashPassword,
   verifyPassword,
@@ -86,6 +87,7 @@ export class AuthService {
   private redisClient?: Redis;
   private accessTokenTtlSeconds: number;
   private refreshTokenTtlDays: number;
+  private contactHashSalt: string;
 
   constructor(options: {
     db: Database;
@@ -94,6 +96,7 @@ export class AuthService {
     redisClient?: Redis;
     accessTokenTtlSeconds: number;
     refreshTokenTtlDays: number;
+    contactHashSalt?: string;
   }) {
     this.db = options.db;
     this.keyManager = options.keyManager;
@@ -101,6 +104,7 @@ export class AuthService {
     this.redisClient = options.redisClient;
     this.accessTokenTtlSeconds = options.accessTokenTtlSeconds;
     this.refreshTokenTtlDays = options.refreshTokenTtlDays;
+    this.contactHashSalt = options.contactHashSalt || 'dev-contact-hash-salt-change-me';
   }
 
   async register(input: RegisterInput): Promise<{ userId: string }> {
@@ -119,6 +123,7 @@ export class AuthService {
     const newUser: UserDocument = {
       _id: new ObjectId(),
       email: normalizedEmail,
+      email_hash: hashContactIdentifier(normalizedEmail, this.contactHashSalt),
       passwordHash,
       emailVerified: false,
       status: 'active',
@@ -481,5 +486,28 @@ export class AuthService {
       email: payload.email,
       sessionId: payload.sid,
     };
+  }
+
+  async findUsersByEmailHashes(
+    hashes: string[]
+  ): Promise<Array<{ userId: string; emailHash: string }>> {
+    const cleaned = Array.from(
+      new Set(hashes.map((h) => h.trim().toLowerCase()).filter(Boolean))
+    ).slice(0, 5000);
+    if (cleaned.length === 0) return [];
+
+    const rows = await this.db.users
+      .find(
+        { email_hash: { $in: cleaned }, status: 'active' },
+        { projection: { _id: 1, email_hash: 1 } }
+      )
+      .toArray();
+
+    return rows
+      .filter((r) => Boolean(r.email_hash))
+      .map((r) => ({
+        userId: r._id.toString(),
+        emailHash: r.email_hash as string,
+      }));
   }
 }

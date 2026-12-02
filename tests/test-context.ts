@@ -44,6 +44,7 @@ export async function createTestContext(): Promise<TestContext> {
     REFRESH_TOKEN_TTL_DAYS: 30,
     ALLOWED_ORIGINS: 'http://localhost:3000,http://localhost:8081',
     INTERNAL_TOKEN: 'test-internal-token',
+    SERVER_HASH_SALT: 'test-contact-hash-salt',
     NODE_ENV: 'test',
     LOG_LEVEL: 'silent',
     COOKIE_DOMAIN: undefined,

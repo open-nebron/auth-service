@@ -1,8 +1,10 @@
 import { MongoClient, Db, Collection, ObjectId } from 'mongodb';
+import { hashContactIdentifier } from './crypto.js';
 
 export interface UserDocument {
   _id: ObjectId;
   email: string;
+  email_hash?: string;
   passwordHash: string;
   emailVerified: boolean;
   status: 'active' | 'disabled';
@@ -63,10 +65,40 @@ export class Database {
     const sessions = db.collection<SessionDocument>('sessions');
 
     await users.createIndex({ email: 1 }, { unique: true });
+    await users.createIndex({ email_hash: 1 }, { sparse: true });
     await sessions.createIndex({ refreshTokenHash: 1 }, { unique: true });
     await sessions.createIndex({ expiresAt: 1 }, { expireAfterSeconds: 0 });
     await sessions.createIndex({ userId: 1 });
     await sessions.createIndex({ familyId: 1 });
+  }
+
+  async backfillEmailHashes(salt: string): Promise<number> {
+    const users = this.users;
+    const cursor = users.find(
+      { $or: [{ email_hash: { $exists: false } }, { email_hash: '' }] },
+      { projection: { _id: 1, email: 1 } }
+    );
+    let updatedCount = 0;
+    const ops: Array<{ updateOne: { filter: { _id: ObjectId }; update: { $set: { email_hash: string } } } }> = [];
+    for await (const doc of cursor) {
+      if (!doc.email) continue;
+      ops.push({
+        updateOne: {
+          filter: { _id: doc._id },
+          update: { $set: { email_hash: hashContactIdentifier(doc.email, salt) } },
+        },
+      });
+      if (ops.length >= 500) {
+        const res = await users.bulkWrite(ops, { ordered: false });
+        updatedCount += res.modifiedCount;
+        ops.length = 0;
+      }
+    }
+    if (ops.length > 0) {
+      const res = await users.bulkWrite(ops, { ordered: false });
+      updatedCount += res.modifiedCount;
+    }
+    return updatedCount;
   }
 
   async ping(): Promise<boolean> {

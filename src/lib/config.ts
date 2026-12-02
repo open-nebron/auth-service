@@ -14,6 +14,8 @@ const envSchema = z.object({
   REFRESH_TOKEN_TTL_DAYS: z.coerce.number().int().positive().default(30),
   ALLOWED_ORIGINS: z.string().default('http://localhost:3000,http://localhost:8081'),
   INTERNAL_TOKEN: z.string().default('dev-internal-token-change-me'),
+  SERVER_HASH_SALT: z.string().default('dev-contact-hash-salt-change-me'),
+  CORE_URL: z.string().optional(),
   NODE_ENV: z.enum(['development', 'production', 'test']).default('development'),
   LOG_LEVEL: z.string().default('info'),
   COOKIE_DOMAIN: z.string().optional(),

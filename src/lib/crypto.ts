@@ -11,6 +11,11 @@ export function hashSha256(data: string | Buffer): string {
   return crypto.createHash('sha256').update(data).digest('hex');
 }
 
+export function hashContactIdentifier(value: string, salt: string): string {
+  const normalized = value.trim().toLowerCase();
+  return crypto.createHash('sha256').update(`${normalized}${salt}`).digest('hex');
+}
+
 export async function hashPassword(password: string): Promise<string> {
   return argon2.hash(password, {
     type: argon2.argon2id,

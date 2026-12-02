@@ -1,5 +1,6 @@
 import { FastifyInstance, FastifyRequest, FastifyReply } from 'fastify';
 import { Redis } from 'ioredis';
+import { z } from 'zod';
 import { AuthService } from './service.js';
 import { KeyManager } from '../keys/key-manager.js';
 import { Database } from '../../lib/db.js';
@@ -340,6 +341,91 @@ export function registerAuthRoutes(
       const { userId } = request.params as { userId: string };
       const count = await authService.revokeAllUserSessions(userId);
       return reply.status(200).send({ success: true, revokedCount: count });
+    }
+  );
+
+  const byEmailHashSchema = z.object({
+    hashes: z.array(z.string().trim().min(1).max(128)).max(5000),
+  });
+
+  // POST /internal/users/by-email-hash
+  app.post(
+    '/internal/users/by-email-hash',
+    async (request: FastifyRequest, reply: FastifyReply) => {
+      const tokenHeader =
+        (request.headers['x-internal-token'] as string) ||
+        (request.headers.authorization?.replace(/^Bearer\s+/i, '') as string);
+
+      if (!tokenHeader || tokenHeader !== config.INTERNAL_TOKEN) {
+        throw new ForbiddenError('Invalid or missing internal token');
+      }
+
+      const parsed = byEmailHashSchema.safeParse(request.body ?? {});
+      if (!parsed.success) {
+        const msg = parsed.error.issues.map((i) => i.message).join('; ');
+        throw new ValidationError(msg);
+      }
+
+      const matches = await authService.findUsersByEmailHashes(parsed.data.hashes);
+      if (matches.length === 0) {
+        return reply.status(200).send({ users: [] });
+      }
+
+      let profileMap = new Map<
+        string,
+        { username: string | null; name: string | null; avatarUrl: string | null; verified: boolean }
+      >();
+
+      if (config.CORE_URL) {
+        try {
+          const coreRes = await fetch(`${config.CORE_URL.replace(/\/+$/, '')}/internal/users/batch`, {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              'x-internal-token': config.INTERNAL_TOKEN,
+            },
+            body: JSON.stringify({ userIds: matches.map((m) => m.userId) }),
+            signal: AbortSignal.timeout(3000),
+          });
+          if (coreRes.ok) {
+            const body = (await coreRes.json()) as {
+              users?: Record<
+                string,
+                {
+                  username?: string | null;
+                  name?: string | null;
+                  avatarUrl?: string | null;
+                  verified?: boolean;
+                }
+              >;
+            };
+            for (const [uid, prof] of Object.entries(body.users || {})) {
+              profileMap.set(uid, {
+                username: prof.username ?? null,
+                name: prof.name ?? null,
+                avatarUrl: prof.avatarUrl ?? null,
+                verified: Boolean(prof.verified),
+              });
+            }
+          }
+        } catch {
+          // Best-effort profile enrichment
+        }
+      }
+
+      return reply.status(200).send({
+        users: matches.map((m) => {
+          const p = profileMap.get(m.userId);
+          return {
+            userId: m.userId,
+            emailHash: m.emailHash,
+            username: p?.username ?? null,
+            name: p?.name ?? null,
+            avatarUrl: p?.avatarUrl ?? null,
+            verified: p?.verified ?? false,
+          };
+        }),
+      });
     }
   );
 }
