@@ -510,4 +510,27 @@ export class AuthService {
         emailHash: r.email_hash as string,
       }));
   }
+
+  async findUserEmailsByIds(
+    userIds: string[]
+  ): Promise<Array<{ userId: string; email: string }>> {
+    const validObjIds = Array.from(new Set(userIds.map((id) => id.trim()).filter((id) => ObjectId.isValid(id))))
+      .slice(0, 500)
+      .map((id) => new ObjectId(id));
+    if (validObjIds.length === 0) return [];
+
+    const rows = await this.db.users
+      .find(
+        { _id: { $in: validObjIds }, status: 'active' },
+        { projection: { _id: 1, email: 1 } }
+      )
+      .toArray();
+
+    return rows
+      .filter((r) => typeof r.email === 'string' && r.email.includes('@'))
+      .map((r) => ({
+        userId: r._id.toString(),
+        email: r.email as string,
+      }));
+  }
 }

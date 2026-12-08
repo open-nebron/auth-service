@@ -428,4 +428,31 @@ export function registerAuthRoutes(
       });
     }
   );
+
+  const byUserIdsSchema = z.object({
+    userIds: z.array(z.string().trim().min(1)).max(500),
+  });
+
+  // POST /internal/users/emails
+  app.post(
+    '/internal/users/emails',
+    async (request: FastifyRequest, reply: FastifyReply) => {
+      const tokenHeader =
+        (request.headers['x-internal-token'] as string) ||
+        (request.headers.authorization?.replace(/^Bearer\s+/i, '') as string);
+
+      if (!tokenHeader || tokenHeader !== config.INTERNAL_TOKEN) {
+        throw new ForbiddenError('Invalid or missing internal token');
+      }
+
+      const parsed = byUserIdsSchema.safeParse(request.body ?? {});
+      if (!parsed.success) {
+        const msg = parsed.error.issues.map((i) => i.message).join('; ');
+        throw new ValidationError(msg);
+      }
+
+      const users = await authService.findUserEmailsByIds(parsed.data.userIds);
+      return reply.status(200).send({ users });
+    }
+  );
 }
