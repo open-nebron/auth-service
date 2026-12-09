@@ -344,6 +344,43 @@ export function registerAuthRoutes(
     }
   );
 
+  // POST /internal/oauth2/user-app-token — mints delegated RS256 User App access_token
+  const userAppTokenSchema = z.object({
+    userId: z.string().min(1),
+    botId: z.string().min(1),
+    scopes: z.array(z.string().min(1)).default([]),
+    expiresInSeconds: z.coerce.number().int().min(60).max(2_592_000).optional().default(86400),
+  });
+
+  app.post(
+    '/internal/oauth2/user-app-token',
+    async (request: FastifyRequest, reply: FastifyReply) => {
+      const tokenHeader =
+        (request.headers['x-internal-token'] as string) ||
+        (request.headers.authorization?.replace(/^Bearer\s+/i, '') as string);
+
+      if (!tokenHeader || tokenHeader !== config.INTERNAL_TOKEN) {
+        throw new ForbiddenError('Invalid or missing internal token');
+      }
+
+      const body = userAppTokenSchema.parse(request.body ?? {});
+      const accessToken = await keyManager.signUserAppToken(
+        {
+          userId: body.userId,
+          botId: body.botId,
+          scopes: body.scopes,
+        },
+        body.expiresInSeconds
+      );
+
+      return reply.status(200).send({
+        access_token: accessToken,
+        token_type: 'Bearer',
+        expires_in: body.expiresInSeconds,
+      });
+    }
+  );
+
   const byEmailHashSchema = z.object({
     hashes: z.array(z.string().trim().min(1).max(128)).max(5000),
   });

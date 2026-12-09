@@ -170,6 +170,25 @@ export class KeyManager {
       .sign(this.activePrivateKey);
   }
 
+  async signUserAppToken(
+    claims: { userId: string; botId: string; scopes: string[] },
+    expiresInSeconds: number = 86400
+  ): Promise<string> {
+    return await new jose.SignJWT({
+      sub: claims.userId,
+      userId: claims.userId,
+      botId: claims.botId,
+      scopes: claims.scopes,
+      tokenType: 'user_app',
+    })
+      .setProtectedHeader({ alg: 'RS256', kid: this.activeKid })
+      .setIssuer('nebron-auth')
+      .setAudience(['bots', 'core', 'user_app'])
+      .setIssuedAt()
+      .setExpirationTime(`${expiresInSeconds}s`)
+      .sign(this.activePrivateKey);
+  }
+
   async verifyAccessToken(token: string): Promise<AccessTokenPayload> {
     try {
       const { payload } = await jose.jwtVerify(token, this.localKeySet, {
