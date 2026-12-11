@@ -493,6 +493,21 @@ export function registerAuthRoutes(
     }
   );
 
+  // GET /auth/zenuxs — Start Zenuxs OAuth flow
+  app.get(
+    '/auth/zenuxs',
+    async (_request: FastifyRequest, reply: FastifyReply) => {
+      const baseUrl = (config.ZENUXS_ACCOUNT_URL || 'https://api.auth.zenuxs.in').trim().replace(/\/+$/, '');
+      const params = new URLSearchParams({
+        response_type: 'code',
+        client_id: config.ZENUXS_OAUTH_CLIENT_ID || 'nebron',
+        redirect_uri: config.ZENUXS_OAUTH_REDIRECT_URI || '',
+        scope: 'openid profile email',
+      });
+      return reply.redirect(`${baseUrl}/oauth/authorize?${params.toString()}`);
+    }
+  );
+
   // GET /auth/zenuxs/callback
   app.get(
     '/auth/zenuxs/callback',

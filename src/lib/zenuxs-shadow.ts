@@ -1,5 +1,11 @@
 import crypto from 'node:crypto';
 
+export interface CreateShadowResult {
+  status: 'created' | 'exists' | 'unavailable';
+  zenuxsUserId: string | null;
+  requiresVerification?: boolean;
+}
+
 export function signZenuxsServiceHmac(
   secret: string,
   serviceId: string,
@@ -18,11 +24,11 @@ export async function createShadowUserInZenuxs(params: {
   accountUrl?: string;
   hmacSecret?: string;
   fetchImpl?: typeof fetch;
-}): Promise<string | null> {
+}): Promise<CreateShadowResult> {
   const accountUrl = (params.accountUrl ?? process.env.ZENUXS_ACCOUNT_URL ?? '').trim().replace(/\/+$/, '');
   const hmacSecret = (params.hmacSecret ?? process.env.ZENUXS_HMAC_SECRET ?? '').trim();
   if (!accountUrl || !hmacSecret) {
-    return null;
+    return { status: 'unavailable', zenuxsUserId: null };
   }
 
   const normalizedEmail = params.email.trim().toLowerCase();
@@ -53,13 +59,35 @@ export async function createShadowUserInZenuxs(params: {
       body: bodyStr,
     });
     if (!res.ok) {
-      return null;
+      return { status: 'unavailable', zenuxsUserId: null };
     }
-    const data = (await res.json().catch(() => ({}))) as { zenuxsUserId?: string };
-    return typeof data.zenuxsUserId === 'string' && data.zenuxsUserId.trim()
-      ? data.zenuxsUserId.trim()
-      : null;
+    const data = (await res.json().catch(() => ({}))) as {
+      status?: string;
+      zenuxsUserId?: string;
+      requiresVerification?: boolean;
+    };
+    const zenuxsUserId =
+      typeof data.zenuxsUserId === 'string' && data.zenuxsUserId.trim()
+        ? data.zenuxsUserId.trim()
+        : null;
+
+    if (data.status === 'exists' || data.requiresVerification) {
+      return {
+        status: 'exists',
+        zenuxsUserId,
+        requiresVerification: true,
+      };
+    }
+
+    if (zenuxsUserId) {
+      return {
+        status: 'created',
+        zenuxsUserId,
+      };
+    }
+
+    return { status: 'unavailable', zenuxsUserId: null };
   } catch {
-    return null;
+    return { status: 'unavailable', zenuxsUserId: null };
   }
 }

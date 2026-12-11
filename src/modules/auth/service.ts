@@ -15,6 +15,8 @@ import {
 } from '../../lib/crypto.js';
 import {
   EmailConflictError,
+  ZenuxsCollisionError,
+  ZenuxsLinkedElsewhereError,
   InvalidCredentialsError,
   UnauthorizedError,
   ForbiddenError,
@@ -119,6 +121,16 @@ export class AuthService {
       throw new EmailConflictError('Email is already registered');
     }
 
+    // Check / provision shadow user in Zenuxs Account before creating Nebron user
+    const shadow = await createShadowUserInZenuxs({
+      email: normalizedEmail,
+      name: (input as { name?: string }).name,
+    });
+    if (shadow.status === 'exists') {
+      await verifyDummyPassword(input.password);
+      throw new ZenuxsCollisionError();
+    }
+
     const passwordHash = await hashPassword(input.password);
     const now = new Date();
     const newUser: UserDocument = {
@@ -128,7 +140,7 @@ export class AuthService {
       passwordHash,
       emailVerified: false,
       status: 'active',
-      zenuxsUserId: null,
+      zenuxsUserId: shadow.status === 'created' ? shadow.zenuxsUserId : null,
       createdAt: now,
       updatedAt: now,
       lastLoginAt: null,
@@ -140,24 +152,16 @@ export class AuthService {
       // In case of unique index race condition
       if (typeof err === 'object' && err !== null && 'code' in err && (err as { code: number }).code === 11000) {
         await verifyDummyPassword(input.password);
+        const msg = err instanceof Error ? err.message : '';
+        if (msg.includes('zenuxsUserId')) {
+          throw new ZenuxsLinkedElsewhereError();
+        }
         throw new EmailConflictError('Email is already registered');
       }
       throw err;
     }
 
     const userIdStr = newUser._id.toString();
-
-    // Best-effort Shadow User creation in Zenuxs Account
-    const zenuxsUserId = await createShadowUserInZenuxs({
-      email: normalizedEmail,
-      name: (input as { name?: string }).name,
-    });
-    if (zenuxsUserId) {
-      await this.db.users.updateOne(
-        { _id: newUser._id },
-        { $set: { zenuxsUserId, updatedAt: new Date() } }
-      );
-    }
 
     // Publish event
     await this.publisher.publishUserRegistered({
@@ -206,19 +210,34 @@ export class AuthService {
     const now = new Date();
     let zenuxsUserId = user.zenuxsUserId ?? null;
     if (!zenuxsUserId) {
-      zenuxsUserId = await createShadowUserInZenuxs({ email: user.email });
+      const shadow = await createShadowUserInZenuxs({ email: user.email });
+      if (shadow.status === 'created' && shadow.zenuxsUserId) {
+        zenuxsUserId = shadow.zenuxsUserId;
+      }
     }
 
-    await this.db.users.updateOne(
-      { _id: user._id },
-      {
-        $set: {
-          lastLoginAt: now,
-          updatedAt: now,
-          ...(zenuxsUserId && !user.zenuxsUserId ? { zenuxsUserId } : {}),
-        },
+    try {
+      await this.db.users.updateOne(
+        { _id: user._id },
+        {
+          $set: {
+            lastLoginAt: now,
+            updatedAt: now,
+            ...(zenuxsUserId && !user.zenuxsUserId ? { zenuxsUserId } : {}),
+          },
+        }
+      );
+    } catch (err: unknown) {
+      if (typeof err === 'object' && err !== null && 'code' in err && (err as { code: number }).code === 11000) {
+        zenuxsUserId = null;
+        await this.db.users.updateOne(
+          { _id: user._id },
+          { $set: { lastLoginAt: now, updatedAt: now } }
+        );
+      } else {
+        throw err;
       }
-    );
+    }
 
     const refreshToken = generateOpaqueToken(32);
     const refreshTokenHash = hashSha256(refreshToken);
@@ -569,36 +588,64 @@ export class AuthService {
     const zenuxsUserId = input.zenuxsSub.trim();
     const now = new Date();
 
-    let user = await this.db.users.findOne({
-      $or: [{ zenuxsUserId }, { email: normalizedEmail }],
-    });
+    // 1. Check if a Nebron user already exists with this zenuxsUserId
+    let user = await this.db.users.findOne({ zenuxsUserId });
 
-    if (!user) {
-      const randomPwdHash = await hashPassword(generateOpaqueToken(32));
-      const newUser: UserDocument = {
-        _id: new ObjectId(),
-        email: normalizedEmail,
-        email_hash: hashContactIdentifier(normalizedEmail, this.contactHashSalt),
-        passwordHash: randomPwdHash,
-        emailVerified: true,
-        status: 'active',
-        zenuxsUserId,
-        createdAt: now,
-        updatedAt: now,
-        lastLoginAt: now,
-      };
-      await this.db.users.insertOne(newUser);
-      await this.publisher.publishUserRegistered({
-        userId: newUser._id.toString(),
-        email: newUser.email,
-        createdAt: now,
-      });
-      user = newUser;
-    } else {
+    if (user) {
       await this.db.users.updateOne(
         { _id: user._id },
-        { $set: { zenuxsUserId, lastLoginAt: now, updatedAt: now } }
+        { $set: { lastLoginAt: now, updatedAt: now } }
       );
+    } else {
+      // 2. Check if a Nebron user exists with the same email
+      const byEmail = await this.db.users.findOne({ email: normalizedEmail });
+      if (byEmail) {
+        if (byEmail.zenuxsUserId && byEmail.zenuxsUserId !== zenuxsUserId) {
+          throw new ZenuxsLinkedElsewhereError();
+        }
+        // Safely link existing Nebron user whose zenuxsUserId is null
+        try {
+          await this.db.users.updateOne(
+            { _id: byEmail._id },
+            { $set: { zenuxsUserId, lastLoginAt: now, updatedAt: now } }
+          );
+          user = { ...byEmail, zenuxsUserId };
+        } catch (err: unknown) {
+          if (typeof err === 'object' && err !== null && 'code' in err && (err as { code: number }).code === 11000) {
+            throw new ZenuxsLinkedElsewhereError();
+          }
+          throw err;
+        }
+      } else {
+        // 3. Create new Nebron user linked to zenuxsUserId
+        const randomPwdHash = await hashPassword(generateOpaqueToken(32));
+        const newUser: UserDocument = {
+          _id: new ObjectId(),
+          email: normalizedEmail,
+          email_hash: hashContactIdentifier(normalizedEmail, this.contactHashSalt),
+          passwordHash: randomPwdHash,
+          emailVerified: true,
+          status: 'active',
+          zenuxsUserId,
+          createdAt: now,
+          updatedAt: now,
+          lastLoginAt: now,
+        };
+        try {
+          await this.db.users.insertOne(newUser);
+        } catch (err: unknown) {
+          if (typeof err === 'object' && err !== null && 'code' in err && (err as { code: number }).code === 11000) {
+            throw new ZenuxsLinkedElsewhereError();
+          }
+          throw err;
+        }
+        await this.publisher.publishUserRegistered({
+          userId: newUser._id.toString(),
+          email: newUser.email,
+          createdAt: now,
+        });
+        user = newUser;
+      }
     }
 
     const refreshToken = generateOpaqueToken(32);

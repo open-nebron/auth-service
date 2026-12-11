@@ -81,6 +81,37 @@ export class EmailConflictError extends AppError {
   }
 }
 
+export class ZenuxsCollisionError extends AppError {
+  constructor(
+    message: string = 'This email is already linked to a Zenuxs account. Please log in with Zenuxs to verify ownership.'
+  ) {
+    super(409, 'email_exists_on_zenuxs', message);
+  }
+
+  override toJSON() {
+    return {
+      error: 'email_exists_on_zenuxs',
+      message: this.message,
+      action: 'oauth_required',
+    } as unknown as ReturnType<AppError['toJSON']>;
+  }
+}
+
+export class ZenuxsLinkedElsewhereError extends AppError {
+  constructor(
+    message: string = 'This account is already linked to a different Zenuxs identity.'
+  ) {
+    super(409, 'zenuxs_linked_elsewhere', message);
+  }
+
+  override toJSON() {
+    return {
+      error: 'zenuxs_linked_elsewhere',
+      message: this.message,
+    } as unknown as ReturnType<AppError['toJSON']>;
+  }
+}
+
 export class RateLimitError extends AppError {
   constructor(message: string = 'Too many requests, please try again later') {
     super(429, 'RATE_LIMIT_EXCEEDED', message);
