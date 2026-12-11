@@ -29,6 +29,11 @@ const envSchema = z.object({
   }, z.boolean().optional()),
   COOKIE_SAME_SITE: z.enum(['lax', 'strict', 'none']).default('lax'),
   COOKIE_PATH: z.string().default('/'),
+  ZENUXS_ACCOUNT_URL: z.string().default(''),
+  ZENUXS_HMAC_SECRET: z.string().default('dev-zenuxs-hmac-secret-change-me'),
+  ZENUXS_OAUTH_CLIENT_ID: z.string().optional(),
+  ZENUXS_OAUTH_CLIENT_SECRET: z.string().optional(),
+  ZENUXS_OAUTH_REDIRECT_URI: z.string().optional(),
 });
 
 export type Config = z.infer<typeof envSchema> & {

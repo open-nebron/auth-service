@@ -8,6 +8,7 @@ export interface UserDocument {
   passwordHash: string;
   emailVerified: boolean;
   status: 'active' | 'disabled';
+  zenuxsUserId?: string | null;
   createdAt: Date;
   updatedAt: Date;
   lastLoginAt: Date | null;
@@ -66,6 +67,7 @@ export class Database {
 
     await users.createIndex({ email: 1 }, { unique: true });
     await users.createIndex({ email_hash: 1 }, { sparse: true });
+    await users.createIndex({ zenuxsUserId: 1 }, { sparse: true });
     await sessions.createIndex({ refreshTokenHash: 1 }, { unique: true });
     await sessions.createIndex({ expiresAt: 1 }, { expireAfterSeconds: 0 });
     await sessions.createIndex({ userId: 1 });

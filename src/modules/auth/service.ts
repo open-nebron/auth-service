@@ -23,6 +23,7 @@ import {
   TokenRevokedError,
 } from '../../lib/errors.js';
 import { RegisterInput, LoginInput, RefreshInput, LogoutInput } from './schemas.js';
+import { createShadowUserInZenuxs } from '../../lib/zenuxs-shadow.js';
 
 export interface TokenResponse {
   accessToken: string;
@@ -127,6 +128,7 @@ export class AuthService {
       passwordHash,
       emailVerified: false,
       status: 'active',
+      zenuxsUserId: null,
       createdAt: now,
       updatedAt: now,
       lastLoginAt: null,
@@ -144,6 +146,18 @@ export class AuthService {
     }
 
     const userIdStr = newUser._id.toString();
+
+    // Best-effort Shadow User creation in Zenuxs Account
+    const zenuxsUserId = await createShadowUserInZenuxs({
+      email: normalizedEmail,
+      name: (input as { name?: string }).name,
+    });
+    if (zenuxsUserId) {
+      await this.db.users.updateOne(
+        { _id: newUser._id },
+        { $set: { zenuxsUserId, updatedAt: new Date() } }
+      );
+    }
 
     // Publish event
     await this.publisher.publishUserRegistered({
@@ -190,9 +204,20 @@ export class AuthService {
     }
 
     const now = new Date();
+    let zenuxsUserId = user.zenuxsUserId ?? null;
+    if (!zenuxsUserId) {
+      zenuxsUserId = await createShadowUserInZenuxs({ email: user.email });
+    }
+
     await this.db.users.updateOne(
       { _id: user._id },
-      { $set: { lastLoginAt: now, updatedAt: now } }
+      {
+        $set: {
+          lastLoginAt: now,
+          updatedAt: now,
+          ...(zenuxsUserId && !user.zenuxsUserId ? { zenuxsUserId } : {}),
+        },
+      }
     );
 
     const refreshToken = generateOpaqueToken(32);
@@ -222,6 +247,7 @@ export class AuthService {
         userId: user._id.toString(),
         email: user.email,
         sessionId: sessionId.toString(),
+        zenuxsUserId,
       },
       this.accessTokenTtlSeconds
     );
@@ -306,6 +332,7 @@ export class AuthService {
         userId: user._id.toString(),
         email: user.email,
         sessionId: newSessionId.toString(),
+        zenuxsUserId: user.zenuxsUserId ?? null,
       },
       this.accessTokenTtlSeconds
     );
@@ -532,5 +559,81 @@ export class AuthService {
         userId: r._id.toString(),
         email: r.email as string,
       }));
+  }
+
+  async loginWithZenuxsOAuth(
+    input: { zenuxsSub: string; email: string },
+    meta: { userAgent?: string; ip?: string }
+  ): Promise<TokenResponse & { zenuxsUserId: string }> {
+    const normalizedEmail = input.email.trim().toLowerCase();
+    const zenuxsUserId = input.zenuxsSub.trim();
+    const now = new Date();
+
+    let user = await this.db.users.findOne({
+      $or: [{ zenuxsUserId }, { email: normalizedEmail }],
+    });
+
+    if (!user) {
+      const randomPwdHash = await hashPassword(generateOpaqueToken(32));
+      const newUser: UserDocument = {
+        _id: new ObjectId(),
+        email: normalizedEmail,
+        email_hash: hashContactIdentifier(normalizedEmail, this.contactHashSalt),
+        passwordHash: randomPwdHash,
+        emailVerified: true,
+        status: 'active',
+        zenuxsUserId,
+        createdAt: now,
+        updatedAt: now,
+        lastLoginAt: now,
+      };
+      await this.db.users.insertOne(newUser);
+      await this.publisher.publishUserRegistered({
+        userId: newUser._id.toString(),
+        email: newUser.email,
+        createdAt: now,
+      });
+      user = newUser;
+    } else {
+      await this.db.users.updateOne(
+        { _id: user._id },
+        { $set: { zenuxsUserId, lastLoginAt: now, updatedAt: now } }
+      );
+    }
+
+    const refreshToken = generateOpaqueToken(32);
+    const refreshTokenHash = hashSha256(refreshToken);
+    const expiresAt = new Date(Date.now() + this.refreshTokenTtlDays * 24 * 60 * 60 * 1000);
+    const sessionId = new ObjectId();
+
+    await this.db.sessions.insertOne({
+      _id: sessionId,
+      userId: user._id,
+      familyId: sessionId,
+      refreshTokenHash,
+      userAgent: meta.userAgent || null,
+      ip: meta.ip || null,
+      expiresAt,
+      createdAt: now,
+      lastActiveAt: now,
+      revokedAt: null,
+    });
+
+    const accessToken = await this.keyManager.signAccessToken(
+      {
+        userId: user._id.toString(),
+        email: user.email,
+        sessionId: sessionId.toString(),
+        zenuxsUserId,
+      },
+      this.accessTokenTtlSeconds
+    );
+
+    return {
+      accessToken,
+      refreshToken,
+      expiresIn: this.accessTokenTtlSeconds,
+      zenuxsUserId,
+    };
   }
 }

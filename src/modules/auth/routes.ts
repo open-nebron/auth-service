@@ -492,4 +492,88 @@ export function registerAuthRoutes(
       return reply.status(200).send({ users });
     }
   );
+
+  // GET /auth/zenuxs/callback
+  app.get(
+    '/auth/zenuxs/callback',
+    async (request: FastifyRequest, reply: FastifyReply) => {
+      const query = (request.query || {}) as { code?: string; id_token?: string; access_token?: string };
+      let zenuxsToken = query.id_token || query.access_token || '';
+      let zenuxsSub = '';
+      let email = '';
+
+      const baseUrl = (config.ZENUXS_ACCOUNT_URL || '').trim().replace(/\/+$/, '');
+
+      if (query.code && baseUrl) {
+        const tokenRes = await fetch(`${baseUrl}/oauth/token`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            grant_type: 'authorization_code',
+            code: query.code,
+            client_id: config.ZENUXS_OAUTH_CLIENT_ID || '',
+            client_secret: config.ZENUXS_OAUTH_CLIENT_SECRET || '',
+            redirect_uri: config.ZENUXS_OAUTH_REDIRECT_URI || '',
+          }),
+        });
+        if (!tokenRes.ok) {
+          throw new UnauthorizedError('Failed to exchange Zenuxs OAuth code');
+        }
+        const tokenData = (await tokenRes.json()) as {
+          id_token?: string;
+          access_token?: string;
+          sub?: string;
+          email?: string;
+        };
+        zenuxsToken = tokenData.id_token || tokenData.access_token || '';
+        zenuxsSub = tokenData.sub || '';
+        email = tokenData.email || '';
+      }
+
+      if (zenuxsToken && (!zenuxsSub || !email)) {
+        const parts = zenuxsToken.split('.');
+        if (parts.length === 3 && parts[1]) {
+          try {
+            const payload = JSON.parse(
+              Buffer.from(parts[1], 'base64url').toString('utf8')
+            ) as { sub?: string; email?: string };
+            zenuxsSub = zenuxsSub || payload.sub || '';
+            email = email || payload.email || '';
+          } catch {
+            // Fall through to userinfo lookup
+          }
+        }
+        if ((!zenuxsSub || !email) && baseUrl) {
+          const uiRes = await fetch(`${baseUrl}/oauth/userinfo`, {
+            headers: { Authorization: `Bearer ${zenuxsToken}` },
+          });
+          if (uiRes.ok) {
+            const ui = (await uiRes.json()) as { sub?: string; id?: string; email?: string };
+            zenuxsSub = zenuxsSub || ui.sub || ui.id || '';
+            email = email || ui.email || '';
+          }
+        }
+      }
+
+      if (!zenuxsSub || !email) {
+        throw new ValidationError('Missing Zenuxs sub or email in OAuth callback');
+      }
+
+      const result = await authService.loginWithZenuxsOAuth(
+        { zenuxsSub, email },
+        {
+          userAgent: request.headers['user-agent'],
+          ip: request.ip,
+        }
+      );
+
+      reply.setCookie('nebron_refresh', result.refreshToken, getCookieOptions());
+      return reply.status(200).send({
+        accessToken: result.accessToken,
+        refreshToken: result.refreshToken,
+        expiresIn: result.expiresIn,
+        zenuxsUserId: result.zenuxsUserId,
+      });
+    }
+  );
 }

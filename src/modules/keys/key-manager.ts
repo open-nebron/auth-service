@@ -154,13 +154,14 @@ export class KeyManager {
   }
 
   async signAccessToken(
-    claims: { userId: string; email: string; sessionId: string },
+    claims: { userId: string; email: string; sessionId: string; zenuxsUserId?: string | null },
     expiresInSeconds: number = 900
   ): Promise<string> {
     return await new jose.SignJWT({
       sub: claims.userId,
       email: claims.email,
       sid: claims.sessionId,
+      zenuxsUserId: claims.zenuxsUserId ?? null,
     })
       .setProtectedHeader({ alg: 'RS256', kid: this.activeKid })
       .setIssuer('nebron-auth')
