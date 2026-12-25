@@ -6,10 +6,7 @@ import { KeyManager } from '../keys/key-manager.js';
 import { Database } from '../../lib/db.js';
 import { RedisClientManager } from '../../lib/redis.js';
 import { Config } from '../../lib/config.js';
-import { createEmailRateLimiter } from '../../plugins/security.js';
 import {
-  registerSchema,
-  loginSchema,
   refreshSchema,
   logoutSchema,
 } from './schemas.js';
@@ -26,8 +23,7 @@ export function registerAuthRoutes(
     config: Config;
   }
 ): void {
-  const { authService, keyManager, db, redisManager, redisClient, config } = options;
-  const emailLimiter = createEmailRateLimiter(redisClient);
+  const { authService, keyManager, db, redisManager, config } = options;
 
   const getCookieOptions = () => ({
     path: config.COOKIE_PATH || '/',
@@ -47,88 +43,20 @@ export function registerAuthRoutes(
     maxAge: 0,
   });
 
-  // POST /auth/register
-  app.post(
-    '/auth/register',
-    {
-      config: {
-        rateLimit: {
-          max: 5,
-          timeWindow: 60 * 60 * 1000, // 5 per hour per IP
-        },
-      },
-    },
-    async (request: FastifyRequest, reply: FastifyReply) => {
-      const parsed = registerSchema.safeParse(request.body);
-      if (!parsed.success) {
-        const msg = parsed.error.issues.map((i) => i.message).join('; ');
-        throw new ValidationError(msg);
-      }
+  // POST /auth/register — disabled (Zenuxs OAuth only)
+  app.post('/auth/register', async (_request: FastifyRequest, _reply: FastifyReply) => {
+    throw new ForbiddenError('Password registration is disabled. Please sign in with Zenuxs.');
+  });
 
-      const result = await authService.register(parsed.data);
-      return reply.status(200).send(result);
-    }
-  );
+  // POST /auth/login — disabled (Zenuxs OAuth only)
+  app.post('/auth/login', async (_request: FastifyRequest, _reply: FastifyReply) => {
+    throw new ForbiddenError('Password login is disabled. Please sign in with Zenuxs.');
+  });
 
-  // POST /auth/login
-  app.post(
-    '/auth/login',
-    {
-      config: {
-        rateLimit: {
-          max: 10,
-          timeWindow: 60 * 1000, // 10 per minute per IP
-        },
-      },
-      preHandler: [emailLimiter],
-    },
-    async (request: FastifyRequest, reply: FastifyReply) => {
-      const parsed = loginSchema.safeParse(request.body);
-      if (!parsed.success) {
-        const msg = parsed.error.issues.map((i) => i.message).join('; ');
-        throw new ValidationError(msg);
-      }
-
-      const userAgent = request.headers['user-agent'] as string | undefined;
-      const ip = request.ip;
-
-      const result = await authService.login(parsed.data, { userAgent, ip });
-      return reply.status(200).send(result);
-    }
-  );
-
-  // POST /auth/login/cookie
-  app.post(
-    '/auth/login/cookie',
-    {
-      config: {
-        rateLimit: {
-          max: 10,
-          timeWindow: 60 * 1000,
-        },
-      },
-      preHandler: [emailLimiter],
-    },
-    async (request: FastifyRequest, reply: FastifyReply) => {
-      const parsed = loginSchema.safeParse(request.body);
-      if (!parsed.success) {
-        const msg = parsed.error.issues.map((i) => i.message).join('; ');
-        throw new ValidationError(msg);
-      }
-
-      const userAgent = request.headers['user-agent'] as string | undefined;
-      const ip = request.ip;
-
-      const result = await authService.login(parsed.data, { userAgent, ip });
-
-      reply.setCookie('refresh_token', result.refreshToken, getCookieOptions());
-
-      return reply.status(200).send({
-        accessToken: result.accessToken,
-        expiresIn: result.expiresIn,
-      });
-    }
-  );
+  // POST /auth/login/cookie — disabled (Zenuxs OAuth only)
+  app.post('/auth/login/cookie', async (_request: FastifyRequest, _reply: FastifyReply) => {
+    throw new ForbiddenError('Password login is disabled. Please sign in with Zenuxs.');
+  });
 
   // POST /auth/refresh
   // Web and mobile clients keep short-lived access tokens strictly in memory
@@ -492,6 +420,164 @@ export function registerAuthRoutes(
       return reply.status(200).send({ users });
     }
   );
+
+  // GET /auth/zenuxs/config — public PKCE config for frontend
+  app.get('/auth/zenuxs/config', async (_request: FastifyRequest, reply: FastifyReply) => {
+    const authServer = (config.ZENUXS_ACCOUNT_URL || 'https://api.auth.zenuxs.in').trim().replace(/\/+$/, '');
+    const clientId = (config.ZENUXS_OAUTH_CLIENT_ID || '').trim();
+    return reply.status(200).send({
+      enabled: Boolean(clientId),
+      authServer,
+      clientId,
+      scope: 'openid profile email',
+      redirectPath: '/oauth/callback',
+    });
+  });
+
+  // POST /auth/zenuxs/exchange — PKCE authorization code exchange (public client)
+  app.post('/auth/zenuxs/exchange', async (request: FastifyRequest, reply: FastifyReply) => {
+    const body = (request.body || {}) as {
+      code?: string;
+      codeVerifier?: string;
+      redirectUri?: string;
+    };
+    const code = (body.code || '').trim();
+    const codeVerifier = (body.codeVerifier || '').trim();
+    const redirectUri = (body.redirectUri || config.ZENUXS_OAUTH_REDIRECT_URI || '').trim();
+
+    if (!code || !redirectUri) {
+      throw new ValidationError('Missing authorization code or redirectUri');
+    }
+
+    const baseUrl = (config.ZENUXS_ACCOUNT_URL || 'https://api.auth.zenuxs.in').trim().replace(/\/+$/, '');
+    const clientId = (config.ZENUXS_OAUTH_CLIENT_ID || '').trim();
+    if (!clientId) {
+      throw new ValidationError('Zenuxs OAuth client ID is not configured');
+    }
+
+    const payload: Record<string, string> = {
+      grant_type: 'authorization_code',
+      code,
+      client_id: clientId,
+      redirect_uri: redirectUri,
+    };
+    if (codeVerifier) payload.code_verifier = codeVerifier;
+    if (config.ZENUXS_OAUTH_CLIENT_SECRET) payload.client_secret = config.ZENUXS_OAUTH_CLIENT_SECRET;
+
+    const tokenRes = await fetch(`${baseUrl}/oauth/token`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    });
+    if (!tokenRes.ok) {
+      const errText = await tokenRes.text().catch(() => '');
+      request.log.warn({ status: tokenRes.status, errText: errText.slice(0, 300) }, 'Zenuxs OAuth token exchange failed');
+      throw new UnauthorizedError('Failed to exchange Zenuxs OAuth code');
+    }
+
+    const tokenData = (await tokenRes.json()) as {
+      id_token?: string;
+      access_token?: string;
+      sub?: string;
+      email?: string;
+      name?: string;
+      picture?: string;
+      avatar?: string;
+    };
+    const zenuxsToken = tokenData.id_token || tokenData.access_token || '';
+    let zenuxsSub = tokenData.sub || '';
+    let email = tokenData.email || '';
+    let displayName = tokenData.name || '';
+    let avatarUrl = tokenData.picture || tokenData.avatar || '';
+
+    if (zenuxsToken && (!zenuxsSub || !email || !displayName || !avatarUrl)) {
+      const parts = zenuxsToken.split('.');
+      if (parts.length === 3 && parts[1]) {
+        try {
+          const decoded = JSON.parse(Buffer.from(parts[1], 'base64url').toString('utf8')) as {
+            sub?: string;
+            email?: string;
+            name?: string;
+            picture?: string;
+            avatar?: string;
+          };
+          zenuxsSub = zenuxsSub || decoded.sub || '';
+          email = email || decoded.email || '';
+          displayName = displayName || decoded.name || '';
+          avatarUrl = avatarUrl || decoded.picture || decoded.avatar || '';
+        } catch {
+          // Fall through to userinfo
+        }
+      }
+      if (!zenuxsSub || !email || !displayName || !avatarUrl) {
+        const uiRes = await fetch(`${baseUrl}/oauth/userinfo`, {
+          headers: { Authorization: `Bearer ${tokenData.access_token || zenuxsToken}` },
+        });
+        if (uiRes.ok) {
+          const ui = (await uiRes.json()) as {
+            sub?: string;
+            id?: string;
+            email?: string;
+            name?: string;
+            picture?: string;
+            avatar?: string;
+          };
+          zenuxsSub = zenuxsSub || ui.sub || ui.id || '';
+          email = email || ui.email || '';
+          displayName = displayName || ui.name || '';
+          avatarUrl = avatarUrl || ui.picture || ui.avatar || '';
+        }
+      }
+    }
+
+    if (!zenuxsSub || !email) {
+      throw new ValidationError('Missing Zenuxs sub or email from OAuth provider');
+    }
+
+    const result = await authService.loginWithZenuxsOAuth(
+      { zenuxsSub, email },
+      { userAgent: request.headers['user-agent'], ip: request.ip }
+    );
+
+    // Best-effort sync display name and avatar from Zenuxs Account into Nebron core-backend
+    let nebronUserId = '';
+    try {
+      const parts = result.accessToken.split('.');
+      if (parts.length === 3 && parts[1]) {
+        const claims = JSON.parse(Buffer.from(parts[1], 'base64url').toString('utf8')) as { sub?: string };
+        nebronUserId = claims.sub || '';
+      }
+    } catch {
+      // ignore
+    }
+
+    const coreInternalUrl = (process.env.CORE_INTERNAL_URL || 'http://core:4002').replace(/\/+$/, '');
+    const internalToken = (process.env.INTERNAL_TOKEN || '').trim();
+    if (internalToken && (nebronUserId || email) && (displayName || avatarUrl)) {
+      fetch(`${coreInternalUrl}/internal/profiles/sync-zenuxs`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'x-internal-token': internalToken,
+        },
+        body: JSON.stringify({
+          userId: nebronUserId || undefined,
+          zenuxsUserId: result.zenuxsUserId,
+          email,
+          name: displayName || undefined,
+          avatarUrl: avatarUrl || undefined,
+        }),
+      }).catch(() => undefined);
+    }
+
+    reply.setCookie('refresh_token', result.refreshToken, getCookieOptions());
+    return reply.status(200).send({
+      accessToken: result.accessToken,
+      refreshToken: result.refreshToken,
+      expiresIn: result.expiresIn,
+      zenuxsUserId: result.zenuxsUserId,
+    });
+  });
 
   // GET /auth/zenuxs — Start Zenuxs OAuth flow
   app.get(
