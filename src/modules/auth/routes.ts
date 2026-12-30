@@ -440,6 +440,13 @@ export function registerAuthRoutes(
       code?: string;
       codeVerifier?: string;
       redirectUri?: string;
+      attribution?: {
+        platform?: string;
+        referrer?: string;
+        inviteCode?: string;
+        spaceId?: string;
+        spaceName?: string;
+      };
     };
     const code = (body.code || '').trim();
     const codeVerifier = (body.codeVerifier || '').trim();
@@ -551,9 +558,23 @@ export function registerAuthRoutes(
       // ignore
     }
 
+    const ua = String(request.headers['user-agent'] || '').toLowerCase();
+    const inferredPlatform = ua.includes('electron') || ua.includes('tauri') || ua.includes('nebron-desktop')
+      ? 'desktop'
+      : ua.includes('okhttp') || ua.includes('expo') || ua.includes('android') || ua.includes('iphone') || ua.includes('ipad')
+        ? 'mobile'
+        : 'web';
+    const attrPayload = {
+      platform: body.attribution?.platform?.trim() || inferredPlatform,
+      referrer: body.attribution?.referrer?.trim() || undefined,
+      inviteCode: body.attribution?.inviteCode?.trim() || undefined,
+      spaceId: body.attribution?.spaceId?.trim() || undefined,
+      spaceName: body.attribution?.spaceName?.trim() || undefined,
+    };
+
     const coreInternalUrl = (process.env.CORE_INTERNAL_URL || 'http://core:4002').replace(/\/+$/, '');
     const internalToken = (process.env.INTERNAL_TOKEN || '').trim();
-    if (internalToken && (nebronUserId || email) && (displayName || avatarUrl)) {
+    if (internalToken && (nebronUserId || email)) {
       fetch(`${coreInternalUrl}/internal/profiles/sync-zenuxs`, {
         method: 'POST',
         headers: {
@@ -566,6 +587,7 @@ export function registerAuthRoutes(
           email,
           name: displayName || undefined,
           avatarUrl: avatarUrl || undefined,
+          attribution: attrPayload,
         }),
       }).catch(() => undefined);
     }
